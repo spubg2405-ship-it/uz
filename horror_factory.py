@@ -1,42 +1,53 @@
-
 import os
 import json
 import time
 import random
 import asyncio
+import subprocess
 import urllib.parse
+from datetime import datetime
+import tkinter as tk
+from tkinter import simpledialog
 import requests
 import edge_tts
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy import ImageClip, AudioFileClip, concatenate_videoclips
 
-OUT_DIR = "output_video"
-os.makedirs(OUT_DIR, exist_ok=True)
-
 STYLE_PROMPT = (
-    "2D dark vector horror illustration style, analog horror aesthetic, "
-    "creepy shadows, stark contrast, eerie night lighting, cinematic framing, "
+    "2D dark vector horror illustration style, analog horror VHS aesthetic, "
+    "creepy shadows, stark contrast, eerie midnight lighting, cinematic framing, "
     "no text, no watermark, detailed background"
 )
 
-def generate_script(topic, num_scenes=30):
-    print(f"[1/4] AI ssenariy tuzmoqda ({num_scenes} ta sahna)...")
+def ask_topic_only():
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    topic = simpledialog.askstring(
+        "Horror Factory",
+        "Video mavzusini yozing (va OK bosing):",
+        parent=root
+    )
+    root.destroy()
+    return topic.strip() if topic else None
+
+def generate_script(topic, num_scenes, out_dir):
     prompt = f"""
 Create a viral YouTube Analog Horror 'Survive 7 Nights / 7 Rules' video script about: "{topic}".
-Split the story into EXACTLY {num_scenes} short scenes (each scene 5-8 seconds of narration).
+Split the story into EXACTLY {num_scenes} short scenes (each scene 5-8 seconds of narration, ~10 minutes total).
 Structure:
-- Intro warning (Night 1 starts)
-- 7 terrifying, escalating midnight rules (Rule #1 to Rule #7) across Nights 1 to 7, where Rule #7 is the hardest/deadliest.
-- Eerie suspenseful ending.
+- Eerie intro warning (Night 1 starts)
+- 7 terrifying, escalating midnight rules (Rule #1 to Rule #7) across Nights 1 to 7, where Rule #7 is the deadliest.
+- Suspenseful cliffhanger ending.
 
-Return ONLY valid JSON array of objects, NO markdown, NO extra text:
+Return ONLY a valid JSON array of {num_scenes} objects, NO markdown, NO extra text:
 [
   {{
     "scene": 1,
     "overlay": "NIGHT 1 | 00:14 AM",
     "narration": "Creepy calm narrator line with dramatic pauses...",
-    "visual": "Detailed 2D dark horror scene description in English"
+    "visual": "Detailed 2D dark vector horror scene description in English"
   }}
 ]
 """
@@ -46,17 +57,17 @@ Return ONLY valid JSON array of objects, NO markdown, NO extra text:
         "model": "openai",
         "jsonMode": True
     }
-    resp = requests.post(url, json=payload, timeout=90)
+    resp = requests.post(url, json=payload, timeout=120)
     raw = resp.text.strip()
     if "```" in raw:
         raw = raw.split("```")[1].replace("json", "", 1).strip()
     scenes = json.loads(raw)
-    with open(os.path.join(OUT_DIR, "script.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out_dir, "script.json"), "w", encoding="utf-8") as f:
         json.dump(scenes, f, ensure_ascii=False, indent=2)
     return scenes
 
-def download_image(visual_prompt, idx):
-    img_path = os.path.join(OUT_DIR, f"scene_{idx:03d}.png")
+def download_image(visual_prompt, idx, out_dir):
+    img_path = os.path.join(out_dir, f"scene_{idx:03d}.png")
     full_prompt = f"{visual_prompt}, {STYLE_PROMPT}"
     encoded = urllib.parse.quote(full_prompt)
     seed = random.randint(1, 999999)
@@ -70,22 +81,20 @@ def download_image(visual_prompt, idx):
                 return img_path
         except Exception:
             time.sleep(2)
-    # Fallback qora kadr
     Image.new("RGB", (1280, 720), (10, 10, 15)).save(img_path)
     return img_path
 
-async def make_tts(text, idx, voice="en-US-ChristopherNeural"):
-    audio_path = os.path.join(OUT_DIR, f"voice_{idx:03d}.mp3")
+async def make_tts(text, idx, out_dir, voice="en-US-ChristopherNeural"):
+    audio_path = os.path.join(out_dir, f"voice_{idx:03d}.mp3")
     communicate = edge_tts.Communicate(text, voice, rate="-8%", pitch="-6Hz")
     await communicate.save(audio_path)
     return audio_path
 
-def apply_vhs_and_overlay(img_path, overlay_text, scene_num):
+def apply_vhs_and_overlay(img_path, overlay_text, scene_num, out_dir):
     img = Image.open(img_path).convert("RGB").resize((1280, 720))
     img = ImageEnhance.Contrast(img).enhance(1.25)
     img = ImageEnhance.Brightness(img).enhance(0.85)
 
-    # VHS scanlines & grain
     arr = np.array(img, dtype=np.int16)
     arr[::3, :, :] -= 22
     noise = np.random.randint(-12, 12, arr.shape, dtype=np.int16)
@@ -100,32 +109,37 @@ def apply_vhs_and_overlay(img_path, overlay_text, scene_num):
         font_big = ImageFont.load_default()
         font_small = ImageFont.load_default()
 
-    # Yuqori chap burchakda REC belgisi
     draw.ellipse((45, 38, 65, 58), fill=(220, 20, 20))
     draw.text((75, 35), f"REC  |  CAM-0{scene_num % 4 + 1}", fill=(230, 230, 230), font=font_small)
 
-    # Pastki qismda Qoida / Night overlay
     if overlay_text:
         draw.rectangle((40, 610, 1240, 680), fill=(0, 0, 0))
         draw.text((60, 625), overlay_text.upper(), fill=(255, 60, 60), font=font_big)
 
-    out_path = os.path.join(OUT_DIR, f"frame_{scene_num:03d}.png")
+    out_path = os.path.join(out_dir, f"frame_{scene_num:03d}.png")
     img.save(out_path)
     return out_path
 
-def build_video(scenes, voice):
+def main():
+    topic = ask_topic_only()
+    if not topic:
+        return
+
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = os.path.join("VIDEOS", f"Horror_{run_id}")
+    os.makedirs(out_dir, exist_ok=True)
+
+    scenes = generate_script(topic, num_scenes=80, out_dir=out_dir)
     clips = []
-    total = len(scenes)
+
     for i, sc in enumerate(scenes, 1):
-        print(f"[2-3/4] Sahna {i}/{total} tayyorlanmoqda...")
-        raw_img = download_image(sc.get("visual", "dark creepy hallway"), i)
-        styled_img = apply_vhs_and_overlay(raw_img, sc.get("overlay", ""), i)
-        audio_file = asyncio.run(make_tts(sc.get("narration", "..."), i, voice))
+        raw_img = download_image(sc.get("visual", "dark creepy hallway"), i, out_dir)
+        styled_img = apply_vhs_and_overlay(raw_img, sc.get("overlay", ""), i, out_dir)
+        audio_file = asyncio.run(make_tts(sc.get("narration", "..."), i, out_dir))
 
         audio = AudioFileClip(audio_file)
-        dur = max(audio.duration + 0.4, 4.5)
+        dur = max(audio.duration + 0.4, 5.0)
 
-        # Ken Burns (sekin Zoom-In pseudo-animation)
         clip = (
             ImageClip(styled_img)
             .with_duration(dur)
@@ -135,31 +149,11 @@ def build_video(scenes, voice):
         )
         clips.append(clip)
 
-    print("[4/4] Barcha sahnalar final MP4 videoga yig'ilmoqda...")
     final = concatenate_videoclips(clips, method="compose")
-    final_path = os.path.join(OUT_DIR, "FINAL_ANALOG_HORROR.mp4")
+    final_path = os.path.join(out_dir, "FINAL_VIRAL_HORROR.mp4")
     final.write_videofile(final_path, fps=24, codec="libx264", audio_codec="aac")
-    print(f"\nTAYYOR! Video saqlandi: {os.path.abspath(final_path)}")
+
+    subprocess.Popen(f'explorer "{os.path.abspath(out_dir)}"')
 
 if __name__ == "__main__":
-    print("==========================================")
-    print("  ANALOG HORROR 7-NIGHTS AUTO GENERATOR")
-    print("==========================================")
-    topic = input("Video mavzusini yozing (masalan: If Your Sister Counts to Ten Twice): ").strip()
-    if not topic:
-        topic = "If Your Family Ever Checks On You At Night - Survive All 7 Nights"
-    scenes_count = input("Nechta sahna bo'lsin? (masalan: 20 yoki 80, default=25): ").strip()
-    num_scenes = int(scenes_count) if scenes_count.isdigit() else 25
-
-    print("\nTilni tanlang: 1 = Ingliz (viral), 2 = Rus, 3 = O'zbek")
-    lang = input("Tanlov (1/2/3): ").strip()
-    voice = "en-US-ChristopherNeural"
-    if lang == "2":
-        voice = "ru-RU-DmitryNeural"
-    elif lang == "3":
-        voice = "uz-UZ-SardorNeural"
-
-    scenes = generate_script(topic, num_scenes)
-    build_video(scenes, voice)
-    input("\nTugadi! Chiqish uchun Enter bosing...")
-
+    main()
